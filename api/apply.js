@@ -20,6 +20,32 @@ const MAX_BODY = 8 * 1024;
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
+// Best-effort per-IP rate limit. Serverless instances are ephemeral, so this
+// only dampens bursts hitting a warm instance; it is not a hard quota.
+const RATE_WINDOW_MS = 10 * 60 * 1000;
+const RATE_MAX = 10;
+const rateHits = new Map();
+function rateLimited(ip, now) {
+  if (!ip) return false;
+  const cutoff = now - RATE_WINDOW_MS;
+  const hits = (rateHits.get(ip) || []).filter(t => t > cutoff);
+  if (hits.length >= RATE_MAX) { rateHits.set(ip, hits); return true; }
+  hits.push(now);
+  rateHits.set(ip, hits);
+  if (rateHits.size > 1000) {
+    for (const [k, v] of rateHits) if (!v.some(t => t > cutoff)) rateHits.delete(k);
+  }
+  return false;
+}
+
+// Neutralise spreadsheet formula prefixes in sheet-bound text fields.
+const sheetSafe = v => (typeof v === 'string' && /^[=+\-@\t\r]/.test(v) ? "'" + v : v);
+function sheetRecord(rec) {
+  const out = {};
+  for (const [k, v] of Object.entries(rec)) out[k] = sheetSafe(v);
+  return out;
+}
+
 // Returns { ok: true, record } or { ok: false, status, error, fields }.
 function validate(body, meta) {
   const errors = {};
@@ -41,6 +67,10 @@ function validate(body, meta) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(r.email)) errors.email = 'invalid';
   if (!/^[A-Z]{2}$/.test(r.country)) errors.country = 'required';
   else if (RESTRICTED.has(r.country)) errors.country = 'restricted';
+  // The IP-derived country must pass the same restricted check as the
+  // declared country; a mismatch alone is not sufficient.
+  const ipCountry = str(meta && meta.ipCountry, 2).toUpperCase();
+  if (RESTRICTED.has(ipCountry)) errors.country = 'restricted';
   if (!/^0x[0-9a-fA-F]{40}$/.test(r.wallet)) errors.wallet = 'invalid';
   if (!AMOUNTS.has(r.amount)) errors.amount = 'required';
   if (r.source && !SOURCES.has(r.source)) errors.source = 'invalid';
@@ -59,9 +89,9 @@ function validate(body, meta) {
       id,
       receivedAt: new Date().toISOString(),
       ...r,
-      ipCountry: meta.ipCountry || '',
-      countryMismatch: Boolean(meta.ipCountry && meta.ipCountry !== r.country),
-      userAgent: str(meta.userAgent, 200),
+      ipCountry,
+      countryMismatch: Boolean(ipCountry && ipCountry !== r.country),
+      userAgent: str(meta && meta.userAgent, 200),
     },
   };
 }
@@ -104,7 +134,7 @@ async function sendSheet(rec) {
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(rec),
+    body: JSON.stringify(sheetRecord(rec)),
     redirect: 'follow', // Apps Script web apps answer with a 302 to the result
   });
   if (!res.ok) throw new Error('sheet ' + res.status);
@@ -144,6 +174,9 @@ async function handler(req, res) {
     if (host !== req.headers.host) return send(res, 403, { ok: false, error: 'origin' });
   }
 
+  const ip = str(req.headers['x-forwarded-for'], 64).split(',')[0].trim() || str(req.headers['x-real-ip'], 64);
+  if (rateLimited(ip, Date.now())) return send(res, 429, { ok: false, error: 'rate_limited' });
+
   const configured = Boolean((process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID) || process.env.SHEETS_WEBHOOK_URL);
   if (!configured) return send(res, 503, { ok: false, error: 'not_configured' });
 
@@ -173,3 +206,5 @@ module.exports = handler;
 module.exports.validate = validate;
 module.exports.telegramText = telegramText;
 module.exports.RESTRICTED = RESTRICTED;
+module.exports.sheetSafe = sheetSafe;
+module.exports.rateLimited = rateLimited;
