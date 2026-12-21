@@ -41,6 +41,10 @@ function validate(body, meta) {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(r.email)) errors.email = 'invalid';
   if (!/^[A-Z]{2}$/.test(r.country)) errors.country = 'required';
   else if (RESTRICTED.has(r.country)) errors.country = 'restricted';
+  // The declared country is self-reported; also reject when the request's
+  // IP geolocation (x-vercel-ip-country) is itself a restricted jurisdiction,
+  // otherwise the exclusion is bypassed by declaring a different country.
+  if (meta.ipCountry && RESTRICTED.has(meta.ipCountry)) errors.country = 'restricted';
   if (!/^0x[0-9a-fA-F]{40}$/.test(r.wallet)) errors.wallet = 'invalid';
   if (!AMOUNTS.has(r.amount)) errors.amount = 'required';
   if (r.source && !SOURCES.has(r.source)) errors.source = 'invalid';
