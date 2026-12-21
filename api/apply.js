@@ -19,18 +19,24 @@ const SOURCES = new Set(['ambassador', 'telegram', 'x', 'youtube', 'launchpad', 
 const MAX_BODY = 8 * 1024;
 
 const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+// Validated fields must never be silently truncated before their checks run:
+// slicing first turned a 43-char wallet (valid address + one stray character)
+// into a different, valid-looking address, and an alpha-3 country ("IDN")
+// into an accepted alpha-2 code ("ID"). Keep the full trimmed value and let
+// the format checks below reject anything overlong.
+const raw = v => (typeof v === 'string' ? v.trim() : '');
 
 // Returns { ok: true, record } or { ok: false, status, error, fields }.
 function validate(body, meta) {
   const errors = {};
   const r = {
     name: str(body.name, 80),
-    email: str(body.email, 120).toLowerCase(),
-    telegram: str(body.telegram, 64).replace(/^@+/, ''),
-    country: str(body.country, 2).toUpperCase(),
-    wallet: str(body.wallet, 42),
-    amount: str(body.amount, 16),
-    source: str(body.source, 16),
+    email: raw(body.email).toLowerCase(),
+    telegram: raw(body.telegram).replace(/^@+/, ''),
+    country: raw(body.country).toUpperCase(),
+    wallet: raw(body.wallet),
+    amount: raw(body.amount),
+    source: raw(body.source),
     ref: str(body.ref, 32).replace(/[^A-Za-z0-9_-]/g, ''),
     ambassadorId: str(body.ambassadorId, 64),
     note: str(body.note, 500),
@@ -38,7 +44,7 @@ function validate(body, meta) {
   };
 
   if (r.name.length < 2) errors.name = 'required';
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(r.email)) errors.email = 'invalid';
+  if (r.email.length > 120 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(r.email)) errors.email = 'invalid';
   if (!/^[A-Z]{2}$/.test(r.country)) errors.country = 'required';
   else if (RESTRICTED.has(r.country)) errors.country = 'restricted';
   if (!/^0x[0-9a-fA-F]{40}$/.test(r.wallet)) errors.wallet = 'invalid';
